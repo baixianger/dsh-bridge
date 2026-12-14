@@ -1,7 +1,7 @@
 {
   "name": "dsh-bridge",
   "description": "Local session messaging for DeepSeek Harness",
-  "version": "0.1.0-rc.17",
+  "version": "0.1.0-rc.18",
   "publishConfig": {
     "access": "public",
     "tag": "latest"
@@ -23,7 +23,8 @@
       "default": "./lib/index.js"
     },
     "./cordis.patch.yml": "./cordis.patch.yml",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./ipc": "./lib/ipc.js"
   },
   "dsh": {
     "bundle": {
@@ -32,7 +33,9 @@
   },
   "files": [
     "lib/index.js",
+    "lib/ipc.js",
     "lib/types/**/*.d.ts",
+    "bin/dsh-bridge.mjs",
     "cordis.patch.yml",
     "README.md",
     "README.zh.md",
@@ -43,10 +46,10 @@
   "license": "MIT",
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-agent": ">=0.1.0-rc.5",
-    "@deepseek-ai/dsh-llm": ">=0.1.0-rc.5",
-    "@deepseek-ai/dsh-session": ">=0.1.0-rc.5",
-    "@deepseek-ai/dsh-tools": ">=0.1.0-rc.5",
+    "@deepseek-ai/dsh-agent": ">=0.1.0-rc.5 <0.3.0",
+    "@deepseek-ai/dsh-llm": ">=0.1.0-rc.5 <0.3.0",
+    "@deepseek-ai/dsh-session": ">=0.1.0-rc.5 <0.3.0",
+    "@deepseek-ai/dsh-tools": ">=0.1.0-rc.5 <0.3.0",
     "@deepseek-ai/schemastery": "^3.18.1"
   },
   "devDependencies": {
@@ -59,5 +62,8 @@
   },
   "keywords": [
     "dsh-plugin"
-  ]
+  ],
+  "bin": {
+    "dsh-bridge": "./bin/dsh-bridge.mjs"
+  }
 }

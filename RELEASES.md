@@ -1,5 +1,9 @@
 # Releases
 
+## 0.1.0-rc.18 · 2026-12-14
+
+Local agent socket and `dsh-bridge` CLI: other agents running as the same user (Codex, Claude, scripts) can list sessions and send a message into a DSH conversation over `$DSH_HOME/dsh-bridge/bridge.sock` (0700 directory, 0600 socket). Idempotent by message id, resolves titles, refuses archived and unknown sessions, and refuses to wake an offline session unless `allowResume` is set. New config: `ipc`, `socketPath`, `allowResume`. The socket failing to start never blocks the host. Relayed user messages keep their delivery coordinates (`from`, `to`, `transport`, `messageId`) in the producer-owned `source`, so a session log can be audited without parsing prompt text; `session_status` remains the way to see which project a session belongs to.
+
 ## 0.1.0-rc.17 · 2026-09-14
 
 Stop late follow-ups after cancelled cold resumes, preserve recorded session models, tighten package contents, and refresh bilingual delivery documentation.

@@ -57,6 +57,21 @@ flowchart LR
 | `recentMessages` | `1000` | 每台主机保留的近期消息数。 |
 | `dedupeCapacity` | `10000` | 记住的外部消息 ID 数量。 |
 | `maxMessagesPerRead` | `100` | 单次读取的消息上限。 |
+| `ipc` | `true` | 是否提供本机 agent socket。 |
+| `socketPath` | `$DSH_HOME/dsh-bridge/bridge.sock` | socket 路径。 |
+| `allowResume` | `false` | 是否允许 socket 唤醒离线会话；默认关闭，因为会启动模型回合。 |
+
+## 其他 agent 也能发消息
+
+Codex、Claude 或任何以同一用户运行的脚本，不需要端口、令牌或 Web 登录，就能给 DSH 会话发消息：
+
+```bash
+dsh-bridge list
+dsh-bridge send --to "Release notes" --text "请看一下 PR #42" --from codex
+printf "%s" "$REPORT" | dsh-bridge send --to session-abc --text - --from claude --id report-42
+```
+
+宿主在 `$DSH_HOME/dsh-bridge/bridge.sock` 提供 Unix socket（目录 `0700`、socket `0600`），每条连接一个 JSON 请求。`send` 支持会话 id 或标题，拒绝已归档和不存在的会话；默认拒绝离线会话，除非开启 `allowResume`。重复同一个 `--id` 保持幂等。
 
 ## 插件集成
 

@@ -150,10 +150,31 @@ test("the same external message id can fan out to different recipients", async (
   assert.equal(two.messages.length, 1);
 });
 
+test("delivered messages carry a producer-owned source kind", async () => {
+  const live = agent("target");
+  const fixture = harness({ live });
+  const bridge = new LocalSessionMessagingImpl(fixture.ctx);
+  await bridge.deliverExternal("room", "target", "hello", { id: "message-source", transport: "chat" });
+  const { source } = live.messages[0];
+  // DSH session format v4 rejects the retired `{kind:"plugin", plugin}` wrapper
+  // (`format v4 message requires a producer-owned source kind`); `plugin:<name>`
+  // is what its v3→v4 migration derives for this producer, and v3 admits it too.
+  assert.equal(source.kind, "plugin:dsh-bridge");
+  assert.equal(source.form, "relay");
+  // Coordinates stay in the log so an audit does not need to parse prompt text.
+  assert.deepEqual(
+    { from: source.from, to: source.to, transport: source.transport, messageId: source.messageId },
+    { from: "room", to: "target", transport: "chat", messageId: "message-source" }
+  );
+  assert.notEqual(source.kind, "plugin");
+  assert.equal(Object.hasOwn(source, "plugin"), false);
+});
+
 test("session_messages output schema declares the delivered-message transport field", () => {
   const captured = [];
   apply({
     accessor() {},
+    effect() {},
     provide() {},
     tools: { register(definition) { captured.push(definition); } }
   });
@@ -192,23 +213,23 @@ test("a forked conversation stays listed: fork lineage is not a subagent marker"
   assert.deepEqual(new LocalSessionMessagingImpl(ctx).list(), ["fork"]);
 });
 
-test("title lookup passes the projection-cache inherited cut", async () => {
+test("title lookup asks the projection cache for the title key only", async () => {
   const fixture = harness({ persisted: ["cold"] });
   const calls = [];
   fixture.ctx.sessionProjectionCache = {
-    cachedSnapshot(header, inheritedEventCount, keys) {
-      calls.push([String(header.id), inheritedEventCount, keys]);
+    cachedSnapshot(header, keys) {
+      calls.push([String(header.id), keys]);
       return { values: { title: "Release notes" } };
     }
   };
   const bridge = new LocalSessionMessagingImpl(fixture.ctx);
   assert.equal(await bridge.resolveTarget("Release notes"), "cold");
-  assert.deepEqual(calls, [["cold", 0, ["title"]]]);
+  assert.deepEqual(calls, [["cold", ["title"]]]);
 });
 
 test("Config exposes the deployment-varying bounds with defaults", () => {
-  assert.deepEqual(Config({}), { recentMessages: 1000, dedupeCapacity: 10000, maxMessagesPerRead: 100 });
-  assert.deepEqual(Config({ recentMessages: 3 }), { recentMessages: 3, dedupeCapacity: 10000, maxMessagesPerRead: 100 });
+  assert.deepEqual(Config({}), { recentMessages: 1000, dedupeCapacity: 10000, maxMessagesPerRead: 100, ipc: true, socketPath: Config({}).socketPath, allowResume: false });
+  assert.deepEqual(Config({ recentMessages: 3 }), { recentMessages: 3, dedupeCapacity: 10000, maxMessagesPerRead: 100, ipc: true, socketPath: Config({}).socketPath, allowResume: false });
 });
 
 test("the retained-message bound follows the configured capacity", async () => {
@@ -241,4 +262,103 @@ test("cancelling delivery while a cold session resumes never posts a late follow
   assert.equal(bridge.receive("cold", 10).length, 0);
   await bridge.deliverExternal("sender", "cold", "test", { id: "cancelled-message" });
   assert.equal(resumed.messages.length, 1, "an explicitly retried cancelled id is allowed");
+});
+
+test("session_status resolves each session to its workspace project", async () => {
+  const live = agent("session-a");
+  live.session.header = { cwd: "/work/brainstorm" };
+  const cold = agent("session-b");
+  cold.session.header = { cwd: "/work/other-project" };
+  const fixture = harness({ live, persisted: ["session-a", "session-b"] });
+  fixture.ctx.sessionPersistence.list = async () => [
+    { header: { id: "session-a", cwd: "/work/brainstorm" }, revision: "r1" },
+    { header: { id: "session-b", cwd: "/work/other-project" }, revision: "r2" }
+  ];
+  fixture.ctx.workspaceRegistry = {
+    archivedSessionIds: [],
+    list: () => [
+      { id: "ws-1", title: "brainstorm", path: "/work/brainstorm", sessionIds: ["session-a"] }
+    ]
+  };
+  const bridge = new LocalSessionMessagingImpl(fixture.ctx);
+  const rows = await bridge.roster();
+  const byId = new Map(rows.map((row) => [row.sessionId, row]));
+  assert.equal(byId.get("session-a").project, "brainstorm");
+  assert.equal(byId.get("session-a").projectPath, "/work/brainstorm");
+  assert.equal(byId.get("session-b").project, "other-project");
+  assert.equal(byId.get("session-b").state, "offline");
+});
+
+test("session_status filters by project and marks archived sessions", async () => {
+  const live = agent("session-a", "idle");
+  live.session.header = { cwd: "/work/brainstorm" };
+  const fixture = harness({ live, persisted: ["session-a", "session-old"] });
+  fixture.ctx.workspaceRegistry = {
+    archivedSessionIds: ["session-old"],
+    list: () => [{ id: "ws-1", title: "brainstorm", path: "/work/brainstorm", sessionIds: ["session-a", "session-old"] }]
+  };
+  const bridge = new LocalSessionMessagingImpl(fixture.ctx);
+  const rows = await bridge.roster({ project: "BRAINSTORM" });
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map((row) => row.sessionId), ["session-a", "session-old"]);
+  assert.equal(rows[1].state, "archived");
+  assert.equal(rows[1].archived, true);
+});
+
+test("session_status output schema declares the project fields", () => {
+  const captured = [];
+  apply({ accessor() {}, effect() {}, provide() {}, tools: { register(definition) { captured.push(definition); } } });
+  const tool = captured.find((definition) => definition.name === "session_status");
+  const properties = tool.output.schema.items.properties;
+  assert.equal(properties.project.type, "string");
+  assert.equal(properties.projectPath.type, "string");
+  assert.equal(tool.output.schema.items.required.includes("sessionId"), true);
+  assert.equal(tool.output.schema.items.required.includes("project"), false);
+});
+
+test("the session_status tool reports projects through the registered tool surface", async () => {
+  const captured = [];
+  const live = agent("session-a");
+  live.session.header = { cwd: "/work/brainstorm" };
+  const ctx = {
+    agents: { list: () => [live], get: () => undefined },
+    sessionPersistence: { list: async () => [{ header: { id: "session-a", cwd: "/work/brainstorm" } }] },
+    workspaceRegistry: {
+      archivedSessionIds: [],
+      list: () => [{ id: "ws-1", title: "brainstorm", path: "/work/brainstorm", sessionIds: ["session-a"] }]
+    },
+    get: () => undefined,
+    accessor() {},
+    effect() {},
+    provide() {},
+    tools: { register(definition) { captured.push(definition); } }
+  };
+  apply(ctx);
+  const tool = captured.find((definition) => definition.name === "session_status");
+  const rows = await tool.execute({ project: "brainstorm" }, {});
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].project, "brainstorm");
+  assert.equal(rows[0].state, "idle");
+});
+
+test("cached titles are read with the projection-cache's key list, not a numeric cut", async () => {
+  const calls = [];
+  const fixture = harness({ persisted: ["cold-a"] });
+  fixture.ctx.sessionProjectionCache = {
+    cachedSnapshot(header, keys) {
+      calls.push({ id: String(header.id), keys });
+      if (!Array.isArray(keys)) throw new TypeError("number 0 is not iterable");
+      return { values: { title: "Cold title" } };
+    }
+  };
+  const bridge = new LocalSessionMessagingImpl(fixture.ctx);
+
+  const rows = await bridge.roster({});
+  assert.equal(rows.length, 1, "the persisted session is listed");
+  assert.equal(rows[0].title, "Cold title", "its cached title reaches the roster");
+  assert.deepEqual(calls[0].keys, ["title"]);
+
+  calls.length = 0;
+  assert.equal(await bridge.resolveTarget("Cold title", "name"), "cold-a");
+  assert.deepEqual(calls[0].keys, ["title"]);
 });
