@@ -8,8 +8,9 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import { type SessionId as SessionIdValue } from '@deepseek-ai/dsh-session';
 export declare const name = "dsh-bridge";
+export type DeliveryMode = 'steer' | 'followup' | 'inject';
 /** Deployment-varying bounds resolved from cordis.yml. */
-export interface DshBridgeConfig { recentMessages?: number; dedupeCapacity?: number; maxMessagesPerRead?: number; }
+export interface DshBridgeConfig { recentMessages?: number; dedupeCapacity?: number; maxMessagesPerRead?: number; delivery?: DeliveryMode; }
 export declare const Config: import("@standard-schema/spec").StandardSchemaV1<unknown, DshBridgeConfig>;
 export declare const inject: string[];
 export interface LocalMessage {
@@ -20,12 +21,14 @@ export interface LocalMessage {
     readonly createdAt: number;
     readonly delivered: boolean;
     readonly transport: string;
+    readonly delivery: DeliveryMode;
 }
 export interface SendMessageResult {
     readonly messageId: string;
     readonly from: string;
     readonly to: string;
     readonly delivered: boolean;
+    readonly delivery: DeliveryMode;
 }
 export type SessionRuntimeState = 'idle' | 'running' | 'waking' | 'offline' | 'archived' | 'missing';
 export interface SessionRuntimeStatus {
@@ -64,23 +67,24 @@ export interface LocalSessionMessaging {
     project(sessionId: SessionIdValue | string, cwd?: string): SessionProject;
     roster(options?: SessionRosterOptions): Promise<readonly SessionRosterRow[]>;
     status(sessionId: SessionIdValue, signal?: AbortSignal): Promise<SessionRuntimeStatus>;
-    send(from: Agent, to: SessionIdValue, text: string): Promise<SendMessageResult>;
+    send(from: Agent, to: SessionIdValue, text: string, options?: { delivery?: DeliveryMode; signal?: AbortSignal }): Promise<SendMessageResult>;
     deliverExternal(from: string, to: SessionIdValue, text: string, options?: {
         id?: string;
         transport?: string;
+        delivery?: DeliveryMode;
         signal?: AbortSignal;
     }): Promise<SendMessageResult>;
     subscribe(listener: (message: LocalMessage) => void): () => void;
     receive(sessionId: SessionIdValue, limit: number): readonly LocalMessage[];
 }
 export declare class LocalSessionMessagingImpl implements LocalSessionMessaging {
-    constructor(ctx: Context, options?: { recentMessages?: number; dedupeCapacity?: number });
+    constructor(ctx: Context, options?: { recentMessages?: number; dedupeCapacity?: number; delivery?: DeliveryMode });
     list(): readonly SessionIdValue[];
     project(sessionId: SessionIdValue | string, cwd?: string): SessionProject;
     roster(options?: SessionRosterOptions): Promise<readonly SessionRosterRow[]>;
     status(sessionId: SessionIdValue, signal?: AbortSignal): Promise<SessionRuntimeStatus>;
-    send(from: Agent, to: SessionIdValue, text: string): Promise<SendMessageResult>;
-    deliverExternal(from: string, to: SessionIdValue, text: string, options?: { id?: string; transport?: string; signal?: AbortSignal }): Promise<SendMessageResult>;
+    send(from: Agent, to: SessionIdValue, text: string, options?: { delivery?: DeliveryMode; signal?: AbortSignal }): Promise<SendMessageResult>;
+    deliverExternal(from: string, to: SessionIdValue, text: string, options?: { id?: string; transport?: string; delivery?: DeliveryMode; signal?: AbortSignal }): Promise<SendMessageResult>;
     subscribe(listener: (message: LocalMessage) => void): () => void;
     receive(sessionId: SessionIdValue, limit: number): readonly LocalMessage[];
 }

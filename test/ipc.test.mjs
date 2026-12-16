@@ -3,13 +3,23 @@ import { mkdtemp, stat } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import test from "node:test";
 import { LocalSessionMessagingImpl } from "../lib/index.js";
 import { startIpc } from "../lib/ipc.js";
 
+const run = promisify(execFile);
+const cli = join(import.meta.dirname, "../bin/dsh-bridge.mjs");
+
 function agent(id, status = "idle") {
   const messages = [];
-  return { id, status, session: { id }, messages, followup(message) { messages.push(message); } };
+  const dispatches = { steer: [], followup: [], inject: [] };
+  const accept = (mode) => (message) => { dispatches[mode].push(message); messages.push(message); };
+  return {
+    id, status, session: { id }, messages, dispatches,
+    steer: accept("steer"), followup: accept("followup"), inject: accept("inject")
+  };
 }
 
 function messaging({ live, persisted = [], archived = [] } = {}) {
@@ -58,6 +68,32 @@ test("the socket refuses offline, archived and unknown targets instead of waking
   assert.match((await ask(path, { op: "send", to: "session-cold", text: "hi" })).error, /offline/);
   assert.match((await ask(path, { op: "send", to: "session-archived", text: "hi" })).error, /archived/);
   assert.match((await ask(path, { op: "send", to: "session-nope", text: "hi" })).error, /does not exist|no session named/);
+});
+
+test("the socket defaults to steer and accepts a per-message delivery mode", async t => {
+  const target = agent("session-a");
+  const { path } = await serve(t, { live: target });
+  const urgent = await ask(path, { op: "send", to: "session-a", text: "now", id: "mode-1" });
+  assert.equal(urgent.ok, true);
+  assert.equal(urgent.delivery, "steer");
+  const later = await ask(path, { op: "send", to: "session-a", text: "later", id: "mode-2", delivery: "followup" });
+  assert.equal(later.delivery, "followup");
+  assert.equal(target.dispatches.steer.length, 1);
+  assert.equal(target.dispatches.followup.length, 1);
+  assert.match((await ask(path, { op: "send", to: "session-a", text: "bad", delivery: "eventually" })).error, /unknown delivery/);
+  assert.equal(target.messages.length, 2);
+});
+
+test("the CLI lets another agent choose delivery per message", async t => {
+  const target = agent("session-cli");
+  const { path } = await serve(t, { live: target });
+  const send = async (args) => JSON.parse((await run(process.execPath, [cli, "send", "--socket", path, "--to", "session-cli", "--text", "hello", ...args])).stdout);
+  assert.equal((await send([])).delivery, "steer");
+  assert.equal((await send(["--delivery", "inject"])).delivery, "inject");
+  assert.equal(target.dispatches.steer.length, 1);
+  assert.equal(target.dispatches.inject.length, 1);
+  await assert.rejects(run(process.execPath, [cli, "send", "--socket", path, "--to", "session-cli", "--text", "hello", "--delivery", "later"]), /unknown delivery/);
+  assert.equal(target.messages.length, 2);
 });
 
 test("the socket rejects empty, oversized and malformed requests without crashing", async t => {

@@ -4,7 +4,12 @@ import { Config, LocalSessionMessagingImpl, apply } from "../lib/index.js";
 
 function agent(id, status = "idle") {
   const messages = [];
-  return { id, status, session: { id }, messages, followup(message) { messages.push(message); } };
+  const dispatches = { steer: [], followup: [], inject: [] };
+  const accept = (mode) => (message) => { dispatches[mode].push(message); messages.push(message); };
+  return {
+    id, status, session: { id }, messages, dispatches,
+    steer: accept("steer"), followup: accept("followup"), inject: accept("inject")
+  };
 }
 
 function harness({ live, persisted = [] } = {}) {
@@ -228,8 +233,110 @@ test("title lookup asks the projection cache for the title key only", async () =
 });
 
 test("Config exposes the deployment-varying bounds with defaults", () => {
-  assert.deepEqual(Config({}), { recentMessages: 1000, dedupeCapacity: 10000, maxMessagesPerRead: 100, ipc: true, socketPath: Config({}).socketPath, allowResume: false });
-  assert.deepEqual(Config({ recentMessages: 3 }), { recentMessages: 3, dedupeCapacity: 10000, maxMessagesPerRead: 100, ipc: true, socketPath: Config({}).socketPath, allowResume: false });
+  assert.deepEqual(Config({}), { recentMessages: 1000, dedupeCapacity: 10000, maxMessagesPerRead: 100, ipc: true, socketPath: Config({}).socketPath, allowResume: false, delivery: "steer" });
+  assert.deepEqual(Config({ recentMessages: 3 }), { recentMessages: 3, dedupeCapacity: 10000, maxMessagesPerRead: 100, ipc: true, socketPath: Config({}).socketPath, allowResume: false, delivery: "steer" });
+  assert.equal(Config({ delivery: "followup" }).delivery, "followup");
+  assert.throws(() => Config({ delivery: "later" }), /expected "steer" \| "followup" \| "inject"/);
+});
+
+test("delivery defaults to steer, records it, and wakes the target on the next step", async () => {
+  const live = agent("target");
+  const fixture = harness({ live });
+  const bridge = new LocalSessionMessagingImpl(fixture.ctx);
+  const result = await bridge.deliverExternal("room", "target", "urgent", { id: "steer-1" });
+  assert.equal(result.delivery, "steer");
+  assert.equal(live.dispatches.steer.length, 1);
+  assert.equal(live.dispatches.followup.length, 0);
+  assert.equal(live.dispatches.inject.length, 0);
+  assert.equal(bridge.receive("target", 10)[0].delivery, "steer");
+});
+
+test("third-party senders choose followup or inject per message", async () => {
+  const live = agent("target");
+  const fixture = harness({ live });
+  const bridge = new LocalSessionMessagingImpl(fixture.ctx);
+  assert.equal((await bridge.deliverExternal("room", "target", "later", { delivery: "followup" })).delivery, "followup");
+  assert.equal((await bridge.deliverExternal("room", "target", "context", { delivery: "inject" })).delivery, "inject");
+  assert.equal(live.dispatches.followup.length, 1);
+  assert.equal(live.dispatches.inject.length, 1);
+  assert.equal(live.dispatches.steer.length, 0);
+});
+
+test("a configured default applies to omitted delivery and a per-call choice overrides it", async () => {
+  const live = agent("target");
+  const fixture = harness({ live });
+  const bridge = new LocalSessionMessagingImpl(fixture.ctx, { delivery: "followup" });
+  assert.equal((await bridge.deliverExternal("room", "target", "later")).delivery, "followup");
+  assert.equal((await bridge.deliverExternal("room", "target", "urgent", { delivery: "steer" })).delivery, "steer");
+  assert.equal(live.dispatches.followup.length, 1);
+  assert.equal(live.dispatches.steer.length, 1);
+});
+
+test("an unknown delivery is rejected before a cold target is resumed", async () => {
+  const fixture = harness({ persisted: ["cold"] });
+  const bridge = new LocalSessionMessagingImpl(fixture.ctx);
+  await assert.rejects(
+    () => bridge.deliverExternal("room", "cold", "hello", { id: "invalid-1", delivery: "immediate" }),
+    /unknown delivery "immediate".*steer, followup or inject/
+  );
+  assert.equal(fixture.resumes, 0);
+  assert.equal(bridge.receive("cold", 10).length, 0);
+});
+
+test("an unsupported delivery fails explicitly without fallback or a receipt record", async () => {
+  const followup = [];
+  const live = { id: "old-host", session: { id: "old-host" }, followup: (message) => followup.push(message) };
+  const fixture = harness({ live });
+  const bridge = new LocalSessionMessagingImpl(fixture.ctx);
+  await assert.rejects(
+    () => bridge.deliverExternal("room", "old-host", "hello", { id: "unsupported-1" }),
+    /does not support steer delivery/
+  );
+  assert.equal(followup.length, 0);
+  assert.equal(bridge.receive("old-host", 10).length, 0);
+  assert.equal((await bridge.deliverExternal("room", "old-host", "hello", { id: "unsupported-1", delivery: "followup" })).delivery, "followup");
+  assert.equal(followup.length, 1, "an explicit supported retry is allowed");
+});
+
+test("retrying a deduplicated message with another mode keeps its first delivery", async () => {
+  const live = agent("target");
+  const fixture = harness({ live });
+  const bridge = new LocalSessionMessagingImpl(fixture.ctx);
+  const first = await bridge.deliverExternal("room", "target", "one", { id: "same-request", delivery: "steer" });
+  const retry = await bridge.deliverExternal("room", "target", "one", { id: "same-request", delivery: "followup" });
+  assert.deepEqual(retry, first);
+  assert.equal(retry.delivery, "steer");
+  assert.equal(live.dispatches.steer.length, 1);
+  assert.equal(live.dispatches.followup.length, 0);
+});
+
+test("session_send exposes and forwards per-message delivery", async () => {
+  const captured = [];
+  const live = agent("target");
+  const fixture = harness({ live });
+  const ctx = {
+    ...fixture.ctx,
+    accessor() {}, effect() {}, provide() {},
+    tools: { register(definition) { captured.push(definition); } }
+  };
+  apply(ctx, { delivery: "steer" });
+  const tool = captured.find((definition) => definition.name === "session_send");
+  assert.deepEqual(tool.parameters.properties.delivery.enum, ["steer", "followup", "inject"]);
+  assert.equal(tool.parameters.required.includes("delivery"), false);
+  assert.equal(tool.output.schema.properties.delivery.type, "string");
+  assert.equal(tool.output.schema.required.includes("delivery"), true);
+  const result = await tool.execute({ to: "target", text: "hello", delivery: "inject" }, { agent: { session: { id: "sender" } } });
+  assert.equal(result.delivery, "inject");
+  assert.equal(live.dispatches.inject.length, 1);
+  assert.equal(live.dispatches.steer.length, 0);
+});
+
+test("session_messages declares the delivery mode in its output schema", () => {
+  const captured = [];
+  apply({ accessor() {}, effect() {}, provide() {}, tools: { register(definition) { captured.push(definition); } } });
+  const tool = captured.find((definition) => definition.name === "session_messages");
+  assert.equal(tool.output.schema.items.properties.delivery.type, "string");
+  assert.equal(tool.output.schema.items.required.includes("delivery"), true);
 });
 
 test("the retained-message bound follows the configured capacity", async () => {

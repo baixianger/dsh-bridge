@@ -31,6 +31,16 @@ dsh web
 
 `session_send` 的 `mode: auto` 先匹配 ID，再匹配标题；`id`、`name` 可以指定一种方式。标题匹配不区分大小写，重名时返回候选 ID，不会自行选择收件人。
 
+`session_send` 默认用 **Steer** 投递：运行中的目标会在下一个可接收消息的步骤看到消息，空闲目标会被唤醒。发送者可按消息的紧急程度传入 `delivery`：
+
+| `delivery` | 运行中 | 空闲 |
+| --- | --- | --- |
+| `steer`（默认） | 下一步介入当前任务；不取消正在执行的工具 | 唤醒 |
+| `followup` | 排队，下一轮处理 | 唤醒 |
+| `inject` | 下一步注入；不主动唤醒 | 只入队，不唤醒 |
+
+优先级是单次 `delivery` > Bridge 配置 `delivery` > `steer`。Steer 是下一步投递，不保证赶在某个工具调用前生效。群聊等受信任传输省略 `delivery` 时继承 Bridge 的默认值，因此默认也走 Steer，不需要各自实现投递逻辑。
+
 ## 遵循会话状态投递
 
 ```mermaid
@@ -38,17 +48,19 @@ flowchart LR
   Send[发送消息] --> Resolve[解析目标]
   Resolve --> Live[活跃会话]
   Resolve --> Cold[恢复持久会话]
-  Live --> Queue[加入后续任务队列]
-  Cold --> Queue
+  Live --> Step[下一个可接收消息的步骤：Steer]
+  Cold --> Step
 ```
 
-- 空闲 Agent 会被唤醒，运行中的 Agent 接收排队任务。
+- 默认 Steer 在下一步投递并唤醒空闲 Agent；需要等到下一轮时显式选择 Follow-up。
+- `inject` 只注入下一步，不唤醒空闲 Agent；需要唤醒的事件不要使用它。
+- 回执和 `session_messages` 记录实际使用的 `delivery`。相同去重 ID 的重试返回首次结果，不会改投第二份。
 - 持久会话按记录中的 preset 和模型恢复。
 - 并发请求共用同一冷会话恢复过程。
 - 已归档会话拒绝投递，不会被唤醒。
 - 恢复期间取消会阻止迟到的后续任务，即使共享加载最终完成。
 
-投递确认表示会话接受了后续任务，不表示模型已经处理消息或完成工作。
+投递确认表示会话接受了消息，不表示模型已经处理消息或完成工作。
 
 ## 配置
 
@@ -60,6 +72,7 @@ flowchart LR
 | `ipc` | `true` | 是否提供本机 agent socket。 |
 | `socketPath` | `$DSH_HOME/dsh-bridge/bridge.sock` | socket 路径。 |
 | `allowResume` | `false` | 是否允许 socket 唤醒离线会话；默认关闭，因为会启动模型回合。 |
+| `delivery` | `steer` | 默认投递方式：`steer`、`followup` 或 `inject`。 |
 
 ## 其他 agent 也能发消息
 
@@ -69,13 +82,14 @@ Codex、Claude 或任何以同一用户运行的脚本，不需要端口、令�
 dsh-bridge list
 dsh-bridge send --to "Release notes" --text "请看一下 PR #42" --from codex
 printf "%s" "$REPORT" | dsh-bridge send --to session-abc --text - --from claude --id report-42
+dsh-bridge send --to session-abc --text "不急，下一轮再看" --delivery followup
 ```
 
-宿主在 `$DSH_HOME/dsh-bridge/bridge.sock` 提供 Unix socket（目录 `0700`、socket `0600`），每条连接一个 JSON 请求。`send` 支持会话 id 或标题，拒绝已归档和不存在的会话；默认拒绝离线会话，除非开启 `allowResume`。重复同一个 `--id` 保持幂等。
+宿主在 `$DSH_HOME/dsh-bridge/bridge.sock` 提供 Unix socket（目录 `0700`、socket `0600`），每条连接一个 JSON 请求。`send` 支持会话 id 或标题，拒绝已归档和不存在的会话；默认拒绝离线会话，除非开启 `allowResume`。`--delivery steer|followup|inject` 可按消息选择方式；省略时用 Bridge 配置。重复同一个 `--id` 保持幂等。
 
 ## 插件集成
 
-公开服务是 `ctx.dshBridge`。受信任传输层调用 `deliverExternal()`，让本地与外部投递使用相同的 follow-up 和审计路径；可选的 `signal` 将取消传递到会话解析。
+公开服务是 `ctx.dshBridge`。受信任传输层调用 `deliverExternal()`，让本地与外部投递使用相同的投递和审计路径。其 `options.delivery` 可按消息覆盖默认方式；可选的 `signal` 将取消传递到会话解析。旧宿主没有 `steer()` 时明确报错，不静默降级：可设置 `delivery: "followup"` 或单次传 `followup`。
 
 [DSH Weave](https://github.com/baixianger/dsh-weave) 提供跨主机传输，[DSH Chat](https://github.com/baixianger/dsh-chat) 提供房间和 Web 对话界面。本地消息功能无需安装它们。
 

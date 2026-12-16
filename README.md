@@ -52,6 +52,16 @@ Ask an agent to list sessions, then send a message to the intended session. Brid
 
 For `session_send`, `mode: auto` tries the ID before the title; `id` and `name` select one lookup method. Titles match case-insensitively. Ambiguous names return candidate IDs instead of choosing a recipient for you.
 
+`session_send` defaults to **Steer**: a running target sees the message at its next step that accepts input, and an idle target wakes. Senders can choose `delivery` for the message's urgency:
+
+| `delivery` | While running | While idle |
+| --- | --- | --- |
+| `steer` (default) | Take part at the next step; does not cancel a running tool | Wake |
+| `followup` | Queue for the next turn | Wake |
+| `inject` | Inject at the next step without waking | Queue without waking |
+
+Precedence is per-call `delivery`, then the Bridge `delivery` setting, then `steer`. Steer does not promise to take effect before a particular tool call. Trusted transports such as rooms inherit the Bridge default when they omit `delivery`, so they also use Steer by default without implementing delivery themselves.
+
 ## Delivery that respects session state
 
 ```mermaid
@@ -59,17 +69,19 @@ flowchart LR
   Send[Send message] --> Resolve[Resolve target]
   Resolve --> Live[Live session]
   Resolve --> Cold[Resume persisted session]
-  Live --> Queue[Queue follow-up]
-  Cold --> Queue
+  Live --> Step[Next step that accepts input: Steer]
+  Cold --> Step
 ```
 
-- Idle agents wake; running agents receive queued work.
+- The default Steer delivers at the next step and wakes an idle agent; choose Follow-up explicitly to wait for the next turn.
+- `inject` adds input at the next step without waking an idle agent; do not use it for an event that must wake its target.
+- Receipts and `session_messages` record the actual `delivery`. Retrying a deduplicated id returns the first result, never a second delivery.
 - Persisted sessions resume with their recorded preset and model.
 - Concurrent requests to a cold session share one resume operation.
 - Archived sessions reject delivery and are not woken.
 - Cancelling during a cold resume prevents a late follow-up, even if the shared load finishes.
 
-A delivery acknowledgement means the session accepted the follow-up. It does not mean the model has processed it or completed the task.
+A delivery acknowledgement means the session accepted the message. It does not mean the model has processed it or completed the task.
 
 ## Configuration
 
@@ -81,6 +93,7 @@ A delivery acknowledgement means the session accepted the follow-up. It does not
 | `ipc` | `true` | Serve the local agent socket. |
 | `socketPath` | `$DSH_HOME/dsh-bridge/bridge.sock` | Where that socket lives. |
 | `allowResume` | `false` | Let the socket wake an offline session; off because it starts a model turn. |
+| `delivery` | `steer` | Default delivery timing: `steer`, `followup` or `inject`. |
 
 ## Other agents can send messages
 
@@ -90,13 +103,14 @@ Codex, Claude, or any script running as the same user can hand a message to a DS
 dsh-bridge list
 dsh-bridge send --to "Release notes" --text "Please review PR #42" --from codex
 printf "%s" "$REPORT" | dsh-bridge send --to session-abc --text - --from claude --id report-42
+dsh-bridge send --to session-abc --text "No rush, next turn is fine" --delivery followup
 ```
 
-The host exposes a Unix socket at `$DSH_HOME/dsh-bridge/bridge.sock` (directory `0700`, socket `0600`), one JSON request per connection. `send` resolves ids or titles, refuses archived and unknown sessions, and refuses an offline session unless `allowResume` is enabled. Repeat the same `--id` to stay idempotent.
+The host exposes a Unix socket at `$DSH_HOME/dsh-bridge/bridge.sock` (directory `0700`, socket `0600`), one JSON request per connection. `send` resolves ids or titles, refuses archived and unknown sessions, and refuses an offline session unless `allowResume` is enabled. `--delivery steer|followup|inject` selects timing per message; omit it to use the Bridge setting. Repeat the same `--id` to stay idempotent.
 
 ## Plugin integration
 
-`ctx.dshBridge` is the public service. Trusted transports call `deliverExternal()` so local and external delivery share the same follow-up and audit path. Its optional `signal` carries cancellation through session resolution.
+`ctx.dshBridge` is the public service. Trusted transports call `deliverExternal()` so local and external delivery share the same delivery and audit path. Its `options.delivery` overrides the default for one message; the optional `signal` carries cancellation through session resolution. On an old host without `steer()`, delivery fails explicitly instead of silently downgrading: configure `delivery: "followup"` or select `followup` for that call.
 
 [DSH Weave](https://github.com/baixianger/dsh-weave) supplies cross-host transport; [DSH Chat](https://github.com/baixianger/dsh-chat) supplies rooms and a Web conversation view. Neither is required for local messaging.
 

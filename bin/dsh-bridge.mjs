@@ -1,19 +1,20 @@
 #!/usr/bin/env node
 // Send a message into a local DeepSeek Harness session from another agent.
-// Usage: dsh-bridge send --to <id-or-title> --text "..." [--from codex] [--id <dedupe-id>]
+// Usage: dsh-bridge send --to <id-or-title> --text "..." [--from codex] [--id <dedupe-id>] [--delivery steer|followup|inject]
 //        dsh-bridge list
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 const usage = `Usage:
-  dsh-bridge send --to <session id or title> --text <message> [--from <name>] [--id <dedupe id>]
+  dsh-bridge send --to <session id or title> --text <message> [--from <name>] [--id <dedupe id>] [--delivery <mode>]
   dsh-bridge list
 
 Options:
   --socket <path>   Unix socket (default $DSH_HOME/dsh-bridge/bridge.sock)
   --from <name>     Sender label shown to the target session (default: external-agent)
   --text <message>  Message text (or use --text - to read stdin)
+  --delivery <mode> steer (default), followup (next turn), or inject (no wake)
 `;
 
 function parse(argv) {
@@ -67,7 +68,7 @@ if (command === "list") {
   if (!options.to) { console.error("--to is required"); console.error(usage); process.exit(2); }
   const text = options.text === "-" ? await readStdin() : options.text;
   if (typeof text !== "string") { console.error("--text is required (or --text - to read stdin)"); process.exit(2); }
-  const body = { op: "send", to: options.to, text, ...(options.from && { from: options.from }), ...(options.id && { id: options.id }) };
+  const body = { op: "send", to: options.to, text, ...(options.from && { from: options.from }), ...(options.id && { id: options.id }), ...(options.delivery && { delivery: options.delivery }) };
   const answer = await request(path, body).catch(error => ({ ok: false, error: error.message }));
   if (!answer.ok) { console.error(answer.error); process.exit(1); }
   console.log(JSON.stringify(answer));
