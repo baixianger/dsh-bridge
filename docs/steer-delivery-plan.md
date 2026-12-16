@@ -2,9 +2,9 @@
 summary: Bridge 已实施三档消息投递，全局默认 Steer，允许每次发送覆盖；Webhook 绑定也默认 Steer，群聊等现有传输自动继承。
 ---
 
-# DSH Bridge：消息投递方式（已实施，待晋级）
+# DSH Bridge：消息投递方式（已实施）
 
-2026-12-16 · 实施记录。旧提案的“默认排队、仅私信可用 Steer”已被本方案取代。
+2026-12-16 · 实施记录。旧提案的“默认排队、仅私信可用 Steer”已被本方案取代。npm 已发布 Bridge `0.1.0-rc.19`、Webhooks `0.1.0-rc.7`，并安装到 Web profile 的 Chatrooms `0.1.0-rc.33` 组合。
 
 ## 目标
 
@@ -45,5 +45,5 @@ Steer 不会取消正在运行的工具，也不保证在指定工具之前生�
 ## 验证与发布
 
 - 单元测试覆盖默认 Steer、显式 Follow-up/Inject、配置默认与覆盖、无效值、缺少方法、幂等和回执；IPC 与 Webhook 路由也覆盖逐次选择及默认值。
-- 工作区关卡：`scripts/verify.sh`、`scripts/docker-verify.sh`；通过后才按流程晋级。宿主真实行为以已安装的 `0.3.0-rc.1` agent-loop 源码为准，单元测试用记录分发的桩验证 Bridge 选择了正确宿主方法。
+- 工作区关卡：`scripts/verify.sh`、`scripts/docker-verify.sh` 全部通过后才发布和安装。宿主真实行为以已安装的 `0.3.0-rc.1` agent-loop 源码为准，单元测试用记录分发的桩验证 Bridge 选择了正确宿主方法。
 - 回退先恢复上一版插件和配置，不重发已接受的消息。
